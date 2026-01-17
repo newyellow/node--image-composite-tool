@@ -1,0 +1,4 @@
+result-images/*
+source-thumbnails/*
+node_modules/
+.DS_Store
