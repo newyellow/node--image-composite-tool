@@ -1,21 +1,42 @@
-import * as PImage from 'pureimage';
 import * as fs from 'fs';
+import * as path from 'path';
+import * as http from 'http';
+import { exec } from 'child_process';
+import { fileURLToPath } from 'url';
 import * as helper from './helpers.cjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 // settings
 let targetWidth = 1920;
 let targetHeight = 1200;
 
 let outPadding = 100;
-let inMinPadding = 60;
+let inMinPadding = 36;
 
-let bgColor = '#FFF';
+let bgColor = '#FEFEFE';
+
+// border settings (applied as an outline outside the image)
+let borderEnabled = true;
+let borderWidth = 24;
+let borderColor = '#FFF';
+
+// shadow settings
+let shadowEnabled = true;
+let shadowColor = 'rgba(0, 0, 0, 0.12)';
+let shadowBlur = 60;
+let shadowSpread = 0;
+let shadowOffsetX = 30;
+let shadowOffsetY = 30;
+
+let autoStart = true;
 
 // load sources first
 let imageSets = {};
 let setNameArray = [];
 
-let files = fs.readdirSync('./source-thumbnails');
+let files = fs.readdirSync(path.join(__dirname, 'source-thumbnails'));
 
 for (let i = 0; i < files.length; i++) {
     let nameData = helper.processFileName(files[i]);
@@ -28,60 +49,75 @@ for (let i = 0; i < files.length; i++) {
     imageSets[nameData.name].push(files[i]);
 }
 
-// composite images
-for (let i = 0; i < setNameArray.length; i++) {
-    let finalFileName = setNameArray[i] + '-composite.png';
-    let name = setNameArray[i];
-    let images = imageSets[name];
+let config = {
+    targetWidth,
+    targetHeight,
+    outPadding,
+    inMinPadding,
+    bgColor,
+    border: {
+        enabled: borderEnabled,
+        width: borderWidth,
+        color: borderColor
+    },
+    shadow: {
+        enabled: shadowEnabled,
+        color: shadowColor,
+        blur: shadowBlur,
+        spread: shadowSpread,
+        offsetX: shadowOffsetX,
+        offsetY: shadowOffsetY
+    },
+    imageBasePath: '/source-thumbnails/',
+    autoStart,
+    sets: setNameArray.map((name) => ({
+        name,
+        files: imageSets[name]
+    }))
+};
 
-    let thumbnails = [];
+let configPath = path.join(__dirname, 'renderer', 'config.json');
+fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+console.log(`Config written: ${configPath}`);
 
-    for (let j = 0; j < images.length; j++) {
+const serverRoot = __dirname;
+const port = 5173;
 
-        let img = await PImage.decodePNGFromStream(fs.createReadStream('./source-thumbnails/' + images[j]));
-        thumbnails.push(img);
+const server = http.createServer((req, res) => {
+    let requestUrl = decodeURIComponent(req.url || '/');
+    if (requestUrl === '/') {
+        requestUrl = '/renderer/index.html';
+    }
+    let filePath = path.normalize(path.join(serverRoot, requestUrl));
 
-        // PImage.decodePNGFromStream(fs.createReadStream('./source-thumbnails/' + images[j])).then((img) => {
-        //     console.log(img);
-        //     console.log(img.width);
-        // });
+    if (!filePath.startsWith(serverRoot)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        return;
     }
 
-    let drawWidth = targetWidth - outPadding * 2;
-    let drawHeight = targetHeight - outPadding * 2;
-    let layoutSetting = helper.calculateImageLayout(thumbnails[0].width, thumbnails[0].height, thumbnails.length, drawWidth, drawHeight, inMinPadding);
+    fs.readFile(filePath, (err, data) => {
+        if (err) {
+            res.statusCode = 404;
+            res.end('Not found');
+            return;
+        }
 
-    let canvas = PImage.make(targetWidth, targetHeight);
-    let ctx = canvas.getContext('2d');
+        let ext = path.extname(filePath).toLowerCase();
+        let contentType = 'application/octet-stream';
+        if (ext === '.html') contentType = 'text/html';
+        if (ext === '.js') contentType = 'text/javascript';
+        if (ext === '.json') contentType = 'application/json';
+        if (ext === '.png') contentType = 'image/png';
+        if (ext === '.jpg' || ext === '.jpeg') contentType = 'image/jpeg';
 
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, targetWidth, targetHeight);
+        res.setHeader('Content-Type', contentType);
+        res.end(data);
+    });
+});
 
-    for (let j = 0; j < thumbnails.length; j++) {
-        // let x = layoutSetting.xPadding + (layoutSetting.xPadding + layoutSetting.imageWidth) * (j % layoutSetting.xCount);
-        // let y = layoutSetting.yPadding + (layoutSetting.yPadding + layoutSetting.imageHeight) * Math.floor(j / layoutSetting.xCount);
-        let xIndex = j % layoutSetting.xCount;
-        let yIndex = Math.floor(j / layoutSetting.xCount);
-
-        let sWidth = thumbnails[j].width;
-        let sHeight = thumbnails[j].height;
-
-        let targetWidth = Math.floor(layoutSetting.resultScale * thumbnails[j].width);
-        let targetHeight = Math.floor(layoutSetting.resultScale * thumbnails[j].height);
-
-        let posX = outPadding + layoutSetting.xOutPadding + (layoutSetting.xInPadding + targetWidth) * xIndex;
-        let posY = outPadding + layoutSetting.yOutPadding + (layoutSetting.yInPadding + targetHeight) * yIndex;
-
-        console.log(`posX: ${posX}, posY: ${posY}, sWidth: ${sWidth}, sHeight: ${sHeight}, targetWidth: ${targetWidth}, targetHeight: ${targetHeight}`);
-        ctx.drawImage(thumbnails[j], 0, 0, sWidth, sHeight, posX, posY, targetWidth, targetHeight);
-        // ctx.drawImage(thumbnails[j], posX, posY, sWidth, sHeight, 0, 0, targetWidth, targetHeight);
-    }
-    // console.log(thumbnails);
-
-    PImage.encodePNGToStream(canvas, fs.createWriteStream('./result-images/' + finalFileName)).then(() => {
-        console.log(`File Written: ${finalFileName}`);
-    })
-        .catch((e) => {
-            console.log(`Error Writing File: ${finalFileName}`);
-        });
-}
+server.listen(port, () => {
+    let url = `http://localhost:${port}/renderer/index.html`;
+    console.log(`Renderer running at ${url}`);
+    exec(`start "" "${url}"`);
+});
